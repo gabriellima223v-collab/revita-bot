@@ -99,6 +99,13 @@ function livres(cfg, ocup, data, min, pro) {
     return true;
   });
 }
+// valor e duração deste profissional (em branco = padrão do atendimento)
+function svcPro(s, pro) {
+  const v = ((pro && pro.valores) || {})[s.id] || {};
+  const preco = v.preco === '' || v.preco == null || isNaN(+v.preco) ? s.preco : +v.preco;
+  const min = +v.min >= 20 ? +v.min : s.min;
+  return { ...s, preco, min };
+}
 function cpfOk(c) {
   c = String(c || '').replace(/\D/g, '');
   if (c.length !== 11 || /^(\d)\1+$/.test(c)) return false;
@@ -158,7 +165,7 @@ async function responder(sock, jid, fone, texto) {
     return `${pre}Com qual profissional você quer marcar?\n\n${lista(d.pros.map((p) => `${p.nome}${p.esp ? ' — ' + p.esp : ''}`))}${RODAPE}`;
   };
   const listaServicos = (pre = '') => {
-    d.servicos = (d.cfg.servicos || []).filter((s) => s.ativo !== false && (d.pro.servicos || []).includes(s.id));
+    d.servicos = (d.cfg.servicos || []).filter((s) => s.ativo !== false && (d.pro.servicos || []).includes(s.id)).map((s) => svcPro(s, d.pro));
     if (d.servicos.length === 1) { d.servico = d.servicos[0]; c.etapa = 'mod'; return `${pre}Consulta de *${d.servico.nome}* com ${d.pro.nome}. Vai ser:\n\n*1* · Presencial (na clínica)\n*2* · Online (chamada de vídeo)${RODAPE}`; }
     c.etapa = 'servico';
     return `${pre}Qual atendimento com *${d.pro.nome}*?\n\n${lista(d.servicos.map((s) => `${s.nome} — ${s.min} min · ${brl(s.preco)}`))}${RODAPE}`;

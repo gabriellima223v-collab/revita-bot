@@ -77,7 +77,8 @@ const MESES_L = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'ju
 const fmtData = (s) => { const d = parse(s); return `${DIAS[d.getDay()]}, ${pad(d.getDate())}/${pad(d.getMonth() + 1)}`; };
 const dataLonga = (s) => { const d = parse(s); return `${DIAS_L[d.getDay()]}, ${d.getDate()} de ${MESES_L[d.getMonth()]}`; };
 const toMin = (h) => { const [a, b] = h.split(':').map(Number); return a * 60 + b; };
-const ocupa = (m, cfg) => { const p = +(cfg && cfg.passo) || 60, z = cfg && cfg.pausa != null ? +cfg.pausa : 10; return Math.ceil((m + z) / p) * p; };
+const pausaDe = (cfg) => (cfg && cfg.pausa != null && cfg.pausa !== '' ? +cfg.pausa : 10);
+const ocupa = (m, cfg) => (+m || 0) + pausaDe(cfg);
 const brl = (v) => Number(v).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
 function slotsDoDia(pro, data) {
@@ -85,19 +86,27 @@ function slotsDoDia(pro, data) {
   if (b === 'dia') return [];
   return ((pro.slots || {})[dow] || []).filter((h) => !(Array.isArray(b) && b.includes(h))).slice().sort();
 }
+// Horários seguem a duração da consulta: dentro de cada período de trabalho do profissional,
+// a primeira começa no início do período e as próximas logo depois da anterior (duração + pausa).
 function livres(cfg, ocup, data, min, pro) {
   const base = slotsDoDia(pro, data); if (!base.length) return [];
-  const p0 = ((cfg.profs || [])[0] || {}).id;
-  ocup = ocup.filter((o) => (o.pro || p0) === pro.id);
-  const set = new Set(base), dur = ocupa(min, cfg), now = agoraBR(), passo = +cfg.passo || 60;
-  const oc = ocup.filter((o) => o.data === data).map((o) => [toMin(o.hora), toMin(o.hora) + ocupa(o.min, cfg)]);
-  return base.filter((h) => {
-    const t = toMin(h);
-    for (let k = passo; k < min; k += passo) { const n = t + k; if (!set.has(`${pad(Math.floor(n / 60))}:${pad(n % 60)}`)) return false; }
-    if (oc.some(([a, b]) => t < b && t + dur > a)) return false;
-    if (data === ymd(now) && t <= now.getHours() * 60 + now.getMinutes()) return false;
-    return true;
+  min = +min || 50;
+  const p0 = ((cfg.profs || [])[0] || {}).id, P = +cfg.passo || 60, Z = pausaDe(cfg), now = agoraBR();
+  const hojeMin = data === ymd(now) ? now.getHours() * 60 + now.getMinutes() : -1;
+  const oc = ocup.filter((o) => (o.pro || p0) === pro.id && o.data === data).map((o) => [toMin(o.hora), toMin(o.hora) + ocupa(o.min, cfg)]);
+  const blocos = [];
+  base.map(toMin).sort((a, b) => a - b).forEach((c) => { const u = blocos[blocos.length - 1]; if (u && u[1] === c) u[1] = c + P; else blocos.push([c, c + P]); });
+  const out = [];
+  blocos.forEach(([a, b]) => {
+    let t = a, g = 0;
+    while (t + min <= b && g++ < 200) {
+      const hit = oc.find(([x, y]) => t < y && t + min + Z > x);
+      if (hit) { t = Math.max(t + 1, hit[1]); continue; }
+      if (t > hojeMin) out.push(`${pad(Math.floor(t / 60))}:${pad(t % 60)}`);
+      t += min + Z;
+    }
   });
+  return out;
 }
 // valor e duração deste profissional (em branco = padrão do atendimento)
 function svcPro(s, pro) {

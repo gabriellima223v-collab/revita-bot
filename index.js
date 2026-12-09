@@ -91,9 +91,9 @@ function slotsDoDia(pro, data) {
 function livres(cfg, ocup, data, min, pro) {
   const base = slotsDoDia(pro, data); if (!base.length) return [];
   min = +min || 50;
-  const p0 = ((cfg.profs || [])[0] || {}).id, P = +cfg.passo || 60, Z = pausaDe(cfg), now = agoraBR();
+  const p0 = ((cfg.profs || [])[0] || {}).id, P = +pro.passo || +cfg.passo || 60, Z = pro.pausa != null && pro.pausa !== '' ? +pro.pausa : pausaDe(cfg), now = agoraBR();
   const hojeMin = data === ymd(now) ? now.getHours() * 60 + now.getMinutes() : -1;
-  const oc = ocup.filter((o) => (o.pro || p0) === pro.id && o.data === data).map((o) => [toMin(o.hora), toMin(o.hora) + ocupa(o.min, cfg)]);
+  const oc = ocup.filter((o) => (o.pro || p0) === pro.id && o.data === data).map((o) => [toMin(o.hora), toMin(o.hora) + (+o.min || 0) + Z]);
   const blocos = [];
   base.map(toMin).sort((a, b) => a - b).forEach((c) => { const u = blocos[blocos.length - 1]; if (u && u[1] === c) u[1] = c + P; else blocos.push([c, c + P]); });
   const out = [];

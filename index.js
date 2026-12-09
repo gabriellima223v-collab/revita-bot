@@ -77,7 +77,7 @@ const MESES_L = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'ju
 const fmtData = (s) => { const d = parse(s); return `${DIAS[d.getDay()]}, ${pad(d.getDate())}/${pad(d.getMonth() + 1)}`; };
 const dataLonga = (s) => { const d = parse(s); return `${DIAS_L[d.getDay()]}, ${d.getDate()} de ${MESES_L[d.getMonth()]}`; };
 const toMin = (h) => { const [a, b] = h.split(':').map(Number); return a * 60 + b; };
-const ocupa = (m) => Math.ceil((m + 10) / 60) * 60;
+const ocupa = (m, cfg) => { const p = +(cfg && cfg.passo) || 60, z = cfg && cfg.pausa != null ? +cfg.pausa : 10; return Math.ceil((m + z) / p) * p; };
 const brl = (v) => Number(v).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
 function slotsDoDia(cfg, data) {
@@ -87,11 +87,11 @@ function slotsDoDia(cfg, data) {
 }
 function livres(cfg, ocup, data, min) {
   const base = slotsDoDia(cfg, data); if (!base.length) return [];
-  const set = new Set(base), dur = ocupa(min), now = agoraBR();
-  const oc = ocup.filter((o) => o.data === data).map((o) => [toMin(o.hora), toMin(o.hora) + ocupa(o.min)]);
+  const set = new Set(base), dur = ocupa(min, cfg), now = agoraBR(), passo = +cfg.passo || 60;
+  const oc = ocup.filter((o) => o.data === data).map((o) => [toMin(o.hora), toMin(o.hora) + ocupa(o.min, cfg)]);
   return base.filter((h) => {
     const t = toMin(h);
-    for (let k = 60; k < dur; k += 60) { const n = t + k; if (!set.has(`${pad(Math.floor(n / 60))}:${pad(n % 60)}`)) return false; }
+    for (let k = passo; k < min; k += passo) { const n = t + k; if (!set.has(`${pad(Math.floor(n / 60))}:${pad(n % 60)}`)) return false; }
     if (oc.some(([a, b]) => t < b && t + dur > a)) return false;
     if (data === ymd(now) && t <= now.getHours() * 60 + now.getMinutes()) return false;
     return true;

@@ -84,7 +84,7 @@ const brl = (v) => Number(v).toLocaleString('pt-BR', { style: 'currency', curren
 function slotsDoDia(pro, data) {
   const dow = parse(data).getDay(); const b = (pro.bloqueios || {})[data];
   if (b === 'dia') return [];
-  return ((pro.slots || {})[dow] || []).filter((h) => !(Array.isArray(b) && b.includes(h))).slice().sort();
+  return (((pro.extras || {})[data]) || (pro.slots || {})[dow] || []).filter((h) => !(Array.isArray(b) && b.includes(h))).slice().sort();
 }
 // Horários seguem a duração da consulta: dentro de cada período de trabalho do profissional,
 // a primeira começa no início do período e as próximas logo depois da anterior (duração + pausa).

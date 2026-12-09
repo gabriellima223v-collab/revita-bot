@@ -103,7 +103,7 @@ function livres(cfg, ocup, data, min, pro) {
 function svcPro(s, pro) {
   const v = ((pro && pro.valores) || {})[s.id] || {};
   const preco = v.preco === '' || v.preco == null || isNaN(+v.preco) ? s.preco : +v.preco;
-  const min = +v.min >= 20 ? +v.min : s.min;
+  const min = +v.min >= 10 ? +v.min : s.min;
   return { ...s, preco, min };
 }
 function cpfOk(c) {

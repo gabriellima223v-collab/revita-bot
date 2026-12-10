@@ -137,7 +137,7 @@ function cpfOk(c) {
 /* ---------------- Conversa ---------------- */
 const conversas = new Map(); // jid -> { etapa, d, t }
 const pausados = new Map();  // jid -> até quando (a psicóloga assumiu a conversa)
-let BOT = { ligado: true, ignorar: [] }, DONA = '', PSI = 'a psicóloga', AUDIO_KEY = process.env.AUDIO_KEY || '';
+let BOT = { ligado: true, ignorar: [] }, DONA = '', PSI = 'a psicóloga';
 const MENU = (nome) => `Olá${nome ? ', ' + nome : ''}! 🌸 Aqui é o atendimento automático da *Clínica Revita*.
 
 Me conte o que você precisa (ex.: _quero marcar amanhã à tarde_) ou mande o *número*:
@@ -661,11 +661,12 @@ async function conectar() {
           if (texto.trim().toLowerCase() !== 'menu') continue;
           pausados.delete(jid);
         }
-        if (!texto && m.message?.audioMessage && AUDIO_KEY) { // áudio: transcreve, responde e mostra o que entendeu
-          const ouvido = await transcrever(m).catch((e) => { console.error('audio', e.message); return ''; });
-          if (ouvido) {
-            const resp = await responder(sock, jid, fone, ouvido);
-            if (resp) await enviar(jid, `🎧 _Entendi:_ “${ouvido.length > 300 ? ouvido.slice(0, 300) + '…' : ouvido}”\n\n${resp}`);
+        if (!texto && m.message?.audioMessage && ouvido.ligado()) { // áudio: nossa API transcreve, o robô responde e mostra o que entendeu
+          await sock.sendPresenceUpdate('composing', jid).catch(() => {});
+          const ouviu = await transcrever(m).catch((e) => { console.error('audio', e.message); return ''; });
+          if (ouviu) {
+            const resp = await responder(sock, jid, fone, ouviu);
+            if (resp) await enviar(jid, `🎧 _Entendi:_ “${ouviu.length > 300 ? ouviu.slice(0, 300) + '…' : ouviu}”\n\n${resp}`);
             continue;
           }
         }
@@ -700,26 +701,13 @@ function ignorado(fone, ids, pushName) {
   });
 }
 
-/* ---------------- Ouvir áudios (Groq ou OpenAI, modelo Whisper) ---------------- */
+/* ---------------- Ouvir áudios: nossa API de transcrição (audio.js + pasta transcricao/) ---------------- */
+const ouvido = require('./audio');
 async function transcrever(m) {
   const a = m.message.audioMessage;
-  if (+a.seconds > 300) return ''; // áudio muito longo: a clínica escuta
+  if (+a.seconds > 180) return ''; // áudio muito longo: a clínica escuta
   const buf = await downloadMediaMessage(m, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage });
-  const groq = AUDIO_KEY.startsWith('gsk_');
-  const fd = new FormData();
-  fd.append('file', new Blob([buf], { type: 'audio/ogg' }), 'audio.ogg');
-  fd.append('model', groq ? 'whisper-large-v3-turbo' : 'whisper-1');
-  fd.append('language', 'pt');
-  fd.append('temperature', '0');
-  fd.append('prompt', 'Conversa com a Clínica Revita sobre consultas: marcar, agendar, cancelar, remarcar, horário, amanhã, CPF, doutor, doutora, presencial, online.');
-  const url = groq ? 'https://api.groq.com/openai/v1/audio/transcriptions' : 'https://api.openai.com/v1/audio/transcriptions';
-  const ctrl = new AbortController(); const tm = setTimeout(() => ctrl.abort(), 30000);
-  try {
-    const r = await fetch(url, { method: 'POST', headers: { Authorization: `Bearer ${AUDIO_KEY}` }, body: fd, signal: ctrl.signal });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error((j.error && j.error.message) || `transcrição ${r.status}`);
-    return String(j.text || '').replace(/\s+/g, ' ').trim();
-  } finally { clearTimeout(tm); }
+  return ouvido.transcrever(buf);
 }
 
 // áudio, foto, documento: o robô ainda não entende, então chama a clínica (no máximo 1 aviso a cada 30 min por pessoa)
@@ -755,7 +743,7 @@ async function ciclo() {
     if (!conectado && !ultimoQR) { /* ainda conectando */ }
     if (!conectado) { rodando = false; return; } // a fila espera o WhatsApp conectar
     const r = await rpc('bot_puxar', { s: SECRET });
-    BOT = r.bot || BOT; DONA = r.dona || ''; PSI = r.psi || 'a psicóloga'; AUDIO_KEY = r.audio_key || process.env.AUDIO_KEY || '';
+    BOT = r.bot || BOT; DONA = r.dona || ''; PSI = r.psi || 'a psicóloga'; ouvido.configurar(r.transcricao);
     if (r.cmd === 'logout' && sock) {
       await sock.logout().catch(() => {});
       await rpc('bot_auth_limpar', { s: SECRET }).catch(() => {});

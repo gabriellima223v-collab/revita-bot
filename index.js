@@ -132,7 +132,7 @@ Me conte o que você precisa (ex.: _quero marcar amanhã à tarde_) ou mande o *
 *1* · Agendar uma consulta
 *2* · Ver minhas consultas
 *3* · Cancelar uma consulta
-*4* · Falar com a clínica
+*4* · Falar com uma pessoa da clínica
 
 Se preferir, agende pelo site: ${SITE}`;
 const lista = (itens) => itens.map((x, i) => `*${i + 1}* · ${x}`).join('\n');
@@ -142,12 +142,37 @@ const RODAPE = '\n\n_Mande *0* para voltar ao menu._';
 /* ---------------- Entender o que a pessoa escreveu (sem precisar de número) ---------------- */
 const N = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9:/ ]+/g, ' ').replace(/\s+/g, ' ').trim();
 const R = (t, re) => new RegExp(re).test(t);
+// erros de digitação comuns ("consuta", "orario", "amanhan"): troca pela palavra conhecida mais parecida
+const DICIO = 'marcar agendar agendamento consulta consultas horario horarios cancelar desmarcar remarcar amanha hoje segunda terca quarta quinta sexta sabado domingo manha tarde noite presencial online atendente obrigado obrigada valor valores preco endereco confirmar confirmo presenca sessao psicologa psicologo doutor doutora semana proxima disponivel falar clinica minha queria gostaria preciso depois primeiro primeira qualquer outro outra pessoa video chamada atendimento comparecer estarei'.split(' ');
+const DICIO_SET = new Set(DICIO);
+function dist(a, b) {
+  if (Math.abs(a.length - b.length) > 2) return 9;
+  const m = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) m[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) {
+    m[i][j] = Math.min(m[i - 1][j] + 1, m[i][j - 1] + 1, m[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) m[i][j] = Math.min(m[i][j], m[i - 2][j - 2] + 1);
+  }
+  return m[a.length][b.length];
+}
+const EXTENSO = { um: '1', uma: '1', dois: '2', duas: '2', tres: '3', quatro: '4', cinco: '5', seis: '6', sete: '7', oito: '8', nove: '9', dez: '10' };
+function corrige(t) {
+  if (EXTENSO[t]) return EXTENSO[t];
+  return t.split(' ').map((w) => {
+    if (w.length < 5 || /\d/.test(w) || DICIO_SET.has(w)) return w;
+    const lim = w.length >= 8 ? 2 : 1;
+    let best = w, bd = lim + 1;
+    for (const k of DICIO) { const x = dist(w, k); if (x < bd) { bd = x; best = k; } }
+    return bd <= lim ? best : w;
+  }).join(' ');
+}
 const SIM = /^(1|s|sim|ss|pode|pode ser|confirm\w*|ok|okay|isso|isso mesmo|quero|fechado|certo|beleza|blz|perfeito|claro|com certeza|bora|vamos|ta bom|tudo bem|otimo|show|positivo|exato|correto|aham|uhum)\b/;
 const NAO = /^(2|n|nao|no|negativo|outro|outra|mudar|trocar|errado|nada|deixa)\b/;
 function intencao(t) {
   if (!t) return '';
   if (R(t, '\\b(remarc|reagend|adiar|mudar (o |a |meu |minha )?(horario|data|dia|consulta)|trocar (o |a |meu |minha )?(horario|data|dia|consulta)|outro (dia|horario) (para|pra) (minha|a) consulta)')) return 'remarcar';
   if (R(t, '\\b(cancel|desmarc|desist)') || R(t, '\\bnao (vou|vai|irei) (poder|conseguir|dar|mais)|\\bnao (posso|consigo) (ir|comparecer)|\\bnao vou (ir|comparecer)')) return 'cancelar';
+  if (R(t, '\\b(confirmo|confirmada|confirmado|confirmar (a |minha )?(presenca|consulta)|vou sim|estarei (la|ai|presente)|vou (comparecer|estar (la|ai))|pode confirmar|confirmar presenca|presenca confirmada)')) return 'presenca';
   if (R(t, '\\b(atendente|humano|secretari|recepc|pessoa de verdade|pessoa real|falar com (alguem|voces|a clinica|uma pessoa|atend)|conversar com (alguem|voces)|me liga|ligar pra|duvida|reclama|urgen)')) return 'falar';
   if (R(t, '\\b(minhas? (consulta|sess|agendament|horario|reserva)|meus? (agendament|horario)|(tenho|tem) (alguma |uma )?(consulta|sessao|horario) marcad|quando e (a )?minha|ver (a |as )?(minha|meu)|ja (estou|to|esta) marcad|que horas (e|eh) (a )?minha|consultar (minha|meu))')) return 'minhas';
   if (R(t, '\\b(prec|valor|quanto (e|custa|fica|sai|cobra)|custa|custo|pagamento|pagar|pix|cartao|convenio|plano de saude|tabela)')) return 'valores';
@@ -214,9 +239,9 @@ const modCitada = (t) => (R(t, MOD_ON) ? 'online' : R(t, MOD_PRES) ? 'presencial
 
 async function responder(sock, jid, fone, texto) {
   const msg = texto.trim();
-  const t = N(msg);
+  const t = corrige(N(msg));
   let c = conversas.get(jid);
-  const nova = !c || Date.now() - c.t > 30 * 60 * 1000;
+  const nova = !c || Date.now() - c.t > 3 * 60 * 60 * 1000; // idosos podem demorar: a conversa fica aberta por 3 horas
   const SAUDACAO = /^(oi+|ola|opa|e ai|eai|bom dia|boa tarde|boa noite|hey|hi|hello|alo|tudo bem|oi tudo bem|ola tudo bem)( tudo bem)?$/;
   if (nova || ['0', 'menu', 'inicio', 'voltar', 'cancelar tudo', 'sair'].includes(t) || SAUDACAO.test(t)) {
     c = { etapa: 'menu', d: { cpf: c && c.d.cpf, nome: c && c.d.nome, fone: (c && c.d.fone) || fone } };
@@ -225,6 +250,26 @@ async function responder(sock, jid, fone, texto) {
   c.t = Date.now();
   const d = c.d;
   const it = intencao(t);
+  const errosAntes = c.erros || 0; c.erros = 0;
+  // não entendeu de novo: na 3ª vez chama uma pessoa da clínica
+  const naoEntendi = (ajuda) => {
+    c.erros = errosAntes + 1;
+    if (c.erros >= 3) return vaiPara('falar', 'Parece que está difícil por aqui, desculpe! 😊 ');
+    return `${ajuda}${c.erros === 2 ? '\n\nSe preferir, mande *4* que uma pessoa da clínica te atende.' : ''}${RODAPE}`;
+  };
+  // procura o cadastro pelo número do WhatsApp para não precisar pedir CPF
+  const identifica = async (prox) => {
+    if (d.cpf) return seguir(prox);
+    let achados = [];
+    try { if (d.fone) achados = await rpc('bot_pacientes_por_tel', { s: SECRET, p_tel: d.fone }); } catch {}
+    if (achados.length === 1) { d.cpf = achados[0].cpf; d.nome = achados[0].nome; d.peloTel = true; return seguir(prox); }
+    if (achados.length > 1) {
+      d.quem = achados; d.depois = prox; c.etapa = 'quem';
+      return `${prox === 'agendar' ? 'Para quem é a consulta?' : 'De quem são as consultas?'}\n\n${lista([...achados.map((a) => a.nome), 'Outra pessoa'])}${RODAPE}`;
+    }
+    return pedeCpf(prox);
+  };
+  const outraPessoa = R(t, '\\b(outra pessoa|(para|pra|pro|p) (a |o )?(minha|meu) (mae|pai|esposa|marido|mulher|filh|av|irma|irmao|tia|tio|sogr|neta|neto|sobrinh|cunhad|genro|nora|amig)|nao e (pra|para) mim|e pra outra)');
   const pedeCpf = (prox) => { c.etapa = 'cpf'; d.depois = prox; return `Para isso, me diga seu *CPF* (só os números).${RODAPE}`; };
   const pedeFone = (prox) => { c.etapa = 'fone'; d.depois = prox; return `Me diga seu *WhatsApp com DDD* (ex.: 11 98765-4321).${RODAPE}`; };
   const seguir = async (prox) => {
@@ -246,7 +291,7 @@ async function responder(sock, jid, fone, texto) {
 
   const iniciaAgenda = async () => {
     const info = await rpc('paciente_info', { p_cpf: d.cpf });
-    if (info && info.existe) { d.nome = info.nome; d.existe = true; return escolheServico(`Que bom te ver de novo, ${info.nome.split(' ')[0]}! 💜\n\n`); }
+    if (info && info.existe) { d.nome = info.nome; d.existe = true; return escolheServico(`Que bom te ver de novo, ${info.nome.split(' ')[0]}! 💜${d.peloTel ? '\n_(Se a consulta for para outra pessoa, mande *outra pessoa*.)_' : ''}\n\n`); }
     d.existe = false; c.etapa = 'nome';
     return `Primeira vez na Revita? Seja bem-vinda(o)! ✿\nQual é o seu *nome completo*?${RODAPE}`;
   };
@@ -295,7 +340,9 @@ async function responder(sock, jid, fone, texto) {
     if (!dias.length && pref.hora) { delete pref.hora; return escolheDia(pre); }
     if (!dias.length) { c.etapa = 'menu'; return `${pre}Não encontrei horários livres com ${d.pro.nome} nos próximos dias. 😔 Mande *1* para escolher outro profissional ou *4* para falar com a clínica.`; }
     d.dias = dias; c.etapa = 'dia';
-    return `${pre}Qual dia fica melhor?\n\n${lista(dias.map(fmtData))}\n\n_Pode mandar o número ou escrever, ex.: amanhã, sexta, dia 20._${RODAPE}`;
+    const h0 = ymd(hoje), h1 = (() => { const x = new Date(hoje); x.setDate(x.getDate() + 1); return ymd(x); })();
+    const fmtDia = (k) => { const x = parse(k); const sem = DIAS_L[x.getDay()].replace('-feira', ''); return `${k === h0 ? 'Hoje, ' : k === h1 ? 'Amanhã, ' : ''}${k === h0 || k === h1 ? sem : sem[0].toUpperCase() + sem.slice(1)} ${pad(x.getDate())}/${pad(x.getMonth() + 1)}`; };
+    return `${pre}Qual dia fica melhor?\n\n${lista(dias.map(fmtDia))}\n\n_Pode mandar o número ou escrever, ex.: amanhã, sexta, dia 20._${RODAPE}`;
   };
   const mostraHoras = (k, pre = '') => {
     d.data = k;
@@ -345,6 +392,23 @@ async function responder(sock, jid, fone, texto) {
       ? `Para remarcar, eu cancelo a consulta de *${dataLonga(s.data)}* às ${s.hora}${s.proNome ? ' com ' + s.proNome : ''} e já te mostro os novos horários. Pode ser?\n\n*1* · Sim\n*2* · Não`
       : `Cancelar a consulta de *${dataLonga(s.data)}* às ${s.hora}${s.proNome ? ' com ' + s.proNome : ''}?\n\n*1* · Sim, cancelar\n*2* · Não`;
   };
+  const presenca = async () => {
+    c.etapa = 'menu';
+    let achados = d.cpf ? [{ cpf: d.cpf, nome: d.nome }] : [];
+    try { if (!achados.length && d.fone) achados = await rpc('bot_pacientes_por_tel', { s: SECRET, p_tel: d.fone }); } catch {}
+    const hoje = ymd(agoraBR()), lim = new Date(agoraBR()); lim.setDate(lim.getDate() + 3);
+    for (const a of achados) {
+      try {
+        const r = await rpc('minhas_sessoes', { p_cpf: a.cpf, p_tel: d.fone });
+        const s = r.sessoes.filter((x) => x.data >= hoje && x.data <= ymd(lim) && ['agendado', 'confirmado'].includes(x.status))[0];
+        if (s) {
+          rpc('bot_avisar_dona', { s: SECRET, texto: `👍 *Presença confirmada*\n${r.pac.nome} · ${dataLonga(s.data)} às ${s.hora}${s.proNome ? ' · ' + s.proNome : ''}` }).catch(() => {});
+          return `Obrigado, ${r.pac.nome.split(' ')[0]}! 💜 Presença confirmada para *${dataLonga(s.data)}* às *${s.hora}*${s.proNome ? ' com ' + s.proNome : ''}. Te esperamos!`;
+        }
+      } catch {}
+    }
+    return `Obrigado! 💜 Não encontrei consulta sua nos próximos dias. Quer *ver suas consultas* ou *marcar* uma? É só me dizer.`;
+  };
   const precos = async () => {
     if (!d.cfg) await carregaCfg();
     const pros = (d.cfg.profs || []).filter((p) => p.ativo !== false && (p.servicos || []).length);
@@ -352,15 +416,16 @@ async function responder(sock, jid, fone, texto) {
     const linhas = pros.map((p) => `🩺 *${p.nome}*${p.esp ? ' — ' + p.esp : ''}\n${svcs.filter((s) => p.servicos.includes(s.id)).map((s) => { const x = svcPro(s, p); return `• ${x.nome}: ${brl(x.preco)} (${x.min} min)`; }).join('\n')}`);
     return linhas.length ? `Nossos valores:\n\n${linhas.join('\n\n')}\n\nQuer agendar? É só me dizer com quem e o dia. 🙂` : 'Para saber os valores, mande *4* que a clínica te responde.';
   };
-  const vaiPara = async (acao) => {
-    if (acao === 'agendar') { d.pref = {}; d.remarcar = false; capta(); return d.cpf ? seguir('agendar') : pedeCpf('agendar'); }
-    if (acao === 'minhas') return d.cpf ? seguir('minhas') : pedeCpf('minhas');
-    if (acao === 'cancelar' || acao === 'remarcar') { d.remarcar = acao === 'remarcar'; d.pref = {}; if (d.remarcar) capta(); return d.cpf ? seguir('cancelar') : pedeCpf('cancelar'); }
+  const vaiPara = async (acao, pre = '') => {
+    if (acao === 'agendar') { d.pref = {}; d.remarcar = false; capta(); return identifica('agendar'); }
+    if (acao === 'minhas') return identifica('minhas');
+    if (acao === 'cancelar' || acao === 'remarcar') { d.remarcar = acao === 'remarcar'; d.pref = {}; if (d.remarcar) capta(); return identifica('cancelar'); }
+    if (acao === 'presenca') return presenca();
     if (acao === 'falar') {
       pausados.set(jid, Date.now() + 12 * 60 * 60 * 1000);
       conversas.delete(jid);
       rpc('bot_avisar_dona', { s: SECRET, texto: `💬 *Paciente quer falar com você*\n${d.nome || 'Contato'} · ${d.fone || jid.split('@')[0]}\n“${msg.slice(0, 200)}”\nResponda pelo WhatsApp da clínica.` }).catch(() => {});
-      return `Certo! Avisei a clínica, que vai te responder por aqui assim que puder. 💜\n(Se quiser voltar ao atendimento automático, mande *menu*.)`;
+      return `${pre || 'Certo! '}Avisei a clínica, que vai te responder por aqui assim que puder. 💜\n(Se quiser voltar ao atendimento automático, mande *menu*.)`;
     }
     c.etapa = 'menu';
     if (acao === 'valores') return precos();
@@ -369,7 +434,8 @@ async function responder(sock, jid, fone, texto) {
     return MENU(d.nome);
   };
   // fora do esperado: se a pessoa pediu outra coisa, muda de assunto; senão explica de novo
-  const desvio = (ajuda) => (it && it !== 'agendar' && it !== 'oi' ? vaiPara(it) : `${ajuda}${RODAPE}`);
+  const desvio = (ajuda) => (it && it !== 'agendar' && it !== 'oi' ? vaiPara(it) : naoEntendi(ajuda));
+  if (outraPessoa && c.etapa !== 'nome') { const prox = c.etapa === 'quem' || c.etapa === 'cpf' ? d.depois || 'agendar' : 'agendar'; d.cpf = null; d.nome = null; d.peloTel = false; d.existe = false; if (prox === 'agendar') { d.pref = {}; capta(); } c.etapa = 'cpf'; d.depois = prox; return `Tudo bem! Me diga o *CPF* da pessoa que vai ser atendida (só os números).${RODAPE}`; }
 
   try {
     switch (c.etapa) {
@@ -377,14 +443,25 @@ async function responder(sock, jid, fone, texto) {
         const n = { 1: 'agendar', 2: 'minhas', 3: 'cancelar', 4: 'falar' }[t];
         if (n) return vaiPara(n);
         if (it) return vaiPara(it);
-        return nova ? MENU(d.nome) : `Desculpe, não entendi. 😅\n\n${MENU(d.nome)}`;
+        if (SIM.test(t)) return presenca(); // "sim" respondendo ao lembrete
+        if (nova) return MENU(d.nome);
+        c.erros = errosAntes + 1;
+        if (c.erros >= 3) return vaiPara('falar', 'Parece que está difícil por aqui, desculpe! 😊 ');
+        return `Desculpe, não entendi. 😅 Pode escrever com outras palavras (ex.: *quero marcar uma consulta*) ou mandar o número:\n\n*1* · Agendar\n*2* · Ver minhas consultas\n*3* · Cancelar\n*4* · Falar com uma pessoa da clínica`;
+      }
+      case 'quem': {
+        let i = numeroOpcao(t, d.quem.length + 1); if (i < 0) i = qualOpcao(t, [...d.quem.map((a) => a.nome), 'outra pessoa']);
+        if (i < 0) return desvio('Mande o número da pessoa da lista.');
+        if (i === d.quem.length) return pedeCpf(d.depois);
+        d.cpf = d.quem[i].cpf; d.nome = d.quem[i].nome; return seguir(d.depois);
       }
       case 'cpf': {
+        if (R(t, '\\b(nao sei|nao lembro|nao tenho|esqueci|sem cpf|nao achei)')) return vaiPara('falar', 'Sem problema! 😊 ');
         const cpf = (msg.match(/\d[\d.\-\s]{9,16}\d/) || [''])[0].replace(/\D/g, '');
         if (cpf.length === 11 && cpfOk(cpf)) { d.cpf = cpf; return seguir(d.depois); }
-        if (cpf.length >= 9) return `CPF inválido. Confira os 11 números e mande de novo.${RODAPE}`;
+        if (cpf.length >= 9) return naoEntendi('Esse CPF não está certo. Confira os 11 números e mande de novo.');
         if (it && it !== 'agendar') return vaiPara(it);
-        return `Preciso do seu *CPF* (11 números) para continuar.${RODAPE}`;
+        return naoEntendi('Preciso do *CPF* (11 números) para continuar. Se não souber, mande *não sei* que a clínica te ajuda.');
       }
       case 'fone': {
         const f = foneBR(msg);
@@ -441,7 +518,7 @@ async function responder(sock, jid, fone, texto) {
       case 'confirma': {
         const op = numeroOpcao(t, 2);
         if (op === 1 || NAO.test(t) || R(t, '\\b(outro|outra) (dia|data|horario|hora)')) { await carregaCfg(); return escolheDia(); }
-        if (op !== 0 && !SIM.test(t)) return it && it !== 'agendar' ? vaiPara(it) : 'Mande *1* (ou *sim*) para confirmar, ou *2* para escolher outro horário.';
+        if (op !== 0 && !SIM.test(t)) return it && it !== 'agendar' ? vaiPara(it) : naoEntendi('Mande *1* (ou *sim*) para confirmar, ou *2* para escolher outro horário.');
         try {
           await rpc('agendar', { p: { cpf: d.cpf, tel: d.fone, nome: d.nome, pro: d.pro.id, servico: d.servico.id, mod: d.mod, data: d.data, hora: d.hora, obs: 'Agendado pelo WhatsApp' } });
           c.etapa = 'menu'; d.existe = true; d.pref = {};
@@ -543,7 +620,7 @@ async function conectar() {
           if (texto.trim().toLowerCase() !== 'menu') continue;
           pausados.delete(jid);
         }
-        if (!texto) { await enviar(jid, 'Por aqui eu só entendo mensagens de texto. 🙂 Mande *menu* para ver as opções.'); continue; }
+        if (!texto) { await enviar(jid, midia(m, jid, fone)); continue; }
         const resp = await responder(sock, jid, fone, texto);
         if (resp) await enviar(jid, resp);
       } catch (e) { console.error('msg', e.message); }
@@ -572,6 +649,22 @@ function ignorado(fone, ids, pushName) {
     const q = semAcento(t);
     return nomes.some((x) => (' ' + x + ' ').includes(' ' + q + ' '));
   });
+}
+
+// áudio, foto, documento: o robô ainda não entende, então chama a clínica (no máximo 1 aviso a cada 30 min por pessoa)
+const avisouMidia = new Map();
+function midia(m, jid, fone) {
+  const msg = m.message || {};
+  const tipo = msg.audioMessage ? (msg.audioMessage.ptt ? 'um áudio' : 'um áudio') : msg.imageMessage ? 'uma foto' : msg.documentMessage || msg.documentWithCaptionMessage ? 'um documento' : msg.videoMessage ? 'um vídeo' : msg.stickerMessage ? 'figurinha' : msg.reactionMessage ? 'reação' : '';
+  if (!tipo || tipo === 'figurinha' || tipo === 'reação') return 'Mande *menu* para ver as opções, ou escreva o que precisa (ex.: *quero marcar uma consulta*). 🙂';
+  if (Date.now() - (avisouMidia.get(jid) || 0) > 30 * 60 * 1000) {
+    avisouMidia.set(jid, Date.now());
+    const c = conversas.get(jid);
+    rpc('bot_avisar_dona', { s: SECRET, texto: `🎧 *Paciente mandou ${tipo}*\n${(c && c.d.nome) || m.pushName || 'Contato'} · ${fone || jid.split('@')[0]}\nAbra o WhatsApp da clínica para ver.` }).catch(() => {});
+  }
+  return tipo === 'um áudio'
+    ? 'Recebi seu áudio! 🎧 Eu ainda não consigo ouvir áudios, então *avisei a clínica* para te ouvir e responder.\n\nSe preferir, pode *escrever* o que precisa, por exemplo: *quero marcar uma consulta*.'
+    : `Recebi ${tipo}! Avisei a clínica para dar uma olhada. 💜\n\nSe quiser marcar, ver ou cancelar uma consulta, é só escrever.`;
 }
 
 const enviadosPeloRobo = new Set();

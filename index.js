@@ -7,7 +7,7 @@ const QRCode = require('qrcode');
 const pino = require('pino');
 const {
   default: makeWASocket, DisconnectReason, initAuthCreds, BufferJSON, proto,
-  makeCacheableSignalKeyStore, fetchLatestBaileysVersion,
+  makeCacheableSignalKeyStore, fetchLatestBaileysVersion, downloadMediaMessage,
 } = require('@whiskeysockets/baileys');
 
 const SB_URL = process.env.SUPABASE_URL;
@@ -75,6 +75,12 @@ const DIAS = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
 const DIAS_L = ['domingo', 'segunda-feira', 'terça-feira', 'quarta-feira', 'quinta-feira', 'sexta-feira', 'sábado'];
 const MESES_L = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
 const fmtData = (s) => { const d = parse(s); return `${DIAS[d.getDay()]}, ${pad(d.getDate())}/${pad(d.getMonth() + 1)}`; };
+// "Hoje, quinta 10/12", "Amanhã, sexta 11/12", "Segunda 14/12"
+const fmtDiaBR = (k) => {
+  const h = agoraBR(); h.setHours(0, 0, 0, 0); const h0 = ymd(h); h.setDate(h.getDate() + 1); const h1 = ymd(h);
+  const x = parse(k), sem = DIAS_L[x.getDay()].replace('-feira', ''), dm = `${pad(x.getDate())}/${pad(x.getMonth() + 1)}`;
+  return k === h0 ? `Hoje, ${sem} ${dm}` : k === h1 ? `Amanhã, ${sem} ${dm}` : `${sem[0].toUpperCase() + sem.slice(1)} ${dm}`;
+};
 const dataLonga = (s) => { const d = parse(s); return `${DIAS_L[d.getDay()]}, ${d.getDate()} de ${MESES_L[d.getMonth()]}`; };
 const toMin = (h) => { const [a, b] = h.split(':').map(Number); return a * 60 + b; };
 const pausaDe = (cfg) => (cfg && cfg.pausa != null && cfg.pausa !== '' ? +cfg.pausa : 10);
@@ -108,6 +114,12 @@ function livres(cfg, ocup, data, min, pro) {
   });
   return out;
 }
+// até quando o profissional deixa marcar: N semanas a partir de hoje (padrão 8) ou até uma data
+function limitePro(pro) {
+  if (/^\d{4}-\d{2}-\d{2}$/.test((pro && pro.ate) || '')) return pro.ate;
+  const w = Math.min(52, Math.max(1, +(pro && pro.semanas) || 8));
+  const x = agoraBR(); x.setHours(0, 0, 0, 0); x.setDate(x.getDate() + w * 7 - 1); return ymd(x);
+}
 // valor e duração deste profissional (em branco = padrão do atendimento)
 function svcPro(s, pro) {
   const v = ((pro && pro.valores) || {})[s.id] || {};
@@ -125,7 +137,7 @@ function cpfOk(c) {
 /* ---------------- Conversa ---------------- */
 const conversas = new Map(); // jid -> { etapa, d, t }
 const pausados = new Map();  // jid -> até quando (a psicóloga assumiu a conversa)
-let BOT = { ligado: true, ignorar: [] }, DONA = '', PSI = 'a psicóloga';
+let BOT = { ligado: true, ignorar: [] }, DONA = '', PSI = 'a psicóloga', AUDIO_KEY = process.env.AUDIO_KEY || '';
 const MENU = (nome) => `Olá${nome ? ', ' + nome : ''}! 🌸 Aqui é o atendimento automático da *Clínica Revita*.
 
 Me conte o que você precisa (ex.: _quero marcar amanhã à tarde_) ou mande o *número*:
@@ -143,7 +155,7 @@ const RODAPE = '\n\n_Mande *0* para voltar ao menu._';
 const N = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9:/ ]+/g, ' ').replace(/\s+/g, ' ').trim();
 const R = (t, re) => new RegExp(re).test(t);
 // erros de digitação comuns ("consuta", "orario", "amanhan"): troca pela palavra conhecida mais parecida
-const DICIO = 'marcar agendar agendamento consulta consultas horario horarios cancelar desmarcar remarcar amanha hoje segunda terca quarta quinta sexta sabado domingo manha tarde noite presencial online atendente obrigado obrigada valor valores preco endereco confirmar confirmo presenca sessao psicologa psicologo doutor doutora semana proxima disponivel falar clinica minha queria gostaria preciso depois primeiro primeira qualquer outro outra pessoa video chamada atendimento comparecer estarei'.split(' ');
+const DICIO = 'marcar agendar agendamento consulta consultas horario horarios cancelar desmarcar remarcar amanha hoje segunda terca quarta quinta sexta sabado domingo manha tarde noite presencial online atendente obrigado obrigada valor valores preco endereco confirmar confirmo presenca sessao psicologa psicologo doutor doutora semana proxima proximo disponivel falar clinica minha queria gostaria preciso depois primeiro primeira qualquer outro outra pessoa video chamada atendimento comparecer estarei'.split(' ');
 const DICIO_SET = new Set(DICIO);
 function dist(a, b) {
   if (Math.abs(a.length - b.length) > 2) return 9;
@@ -173,15 +185,18 @@ function intencao(t) {
   if (R(t, '\\b(remarc|reagend|adiar|mudar (o |a |meu |minha )?(horario|data|dia|consulta)|trocar (o |a |meu |minha )?(horario|data|dia|consulta)|outro (dia|horario) (para|pra) (minha|a) consulta)')) return 'remarcar';
   if (R(t, '\\b(cancel|desmarc|desist)') || R(t, '\\bnao (vou|vai|irei) (poder|conseguir|dar|mais)|\\bnao (posso|consigo) (ir|comparecer)|\\bnao vou (ir|comparecer)')) return 'cancelar';
   if (R(t, '\\b(confirmo|confirmada|confirmado|confirmar (a |minha )?(presenca|consulta)|vou sim|estarei (la|ai|presente)|vou (comparecer|estar (la|ai))|pode confirmar|confirmar presenca|presenca confirmada)')) return 'presenca';
-  if (R(t, '\\b(atendente|humano|secretari|recepc|pessoa de verdade|pessoa real|falar com (alguem|voces|a clinica|uma pessoa|atend)|conversar com (alguem|voces)|me liga|ligar pra|duvida|reclama|urgen)')) return 'falar';
+  if (R(t, '\\b(atendente|humano|secretari|recepc|pessoa de verdade|pessoa real|falar com (alguem|voces|a clinica|uma pessoa|atend)|conversar com (alguem|voces)|me liga|ligar pra|duvida|reclama)')) return 'falar';
   if (R(t, '\\b(minhas? (consulta|sess|agendament|horario|reserva)|meus? (agendament|horario)|(tenho|tem) (alguma |uma )?(consulta|sessao|horario) marcad|quando e (a )?minha|ver (a |as )?(minha|meu)|ja (estou|to|esta) marcad|que horas (e|eh) (a )?minha|consultar (minha|meu))')) return 'minhas';
-  if (R(t, '\\b(prec|valor|quanto (e|custa|fica|sai|cobra)|custa|custo|pagamento|pagar|pix|cartao|convenio|plano de saude|tabela)')) return 'valores';
+  if (URGENTE.test(t)) return 'agendar';
+  if (R(t, '\\b(preco|precos|valor|quanto (e|custa|fica|sai|cobra)|custa|custo|pagamento|pagar|pix|cartao|convenio|plano de saude|tabela)')) return 'valores';
   if (R(t, '\\b(endereco|onde (fica|e|voces)|localiza|como (chego|chegar)|fica onde|qual (o )?local|rua)')) return 'endereco';
+  if (URGENTE.test(t)) return 'agendar';
   if (R(t, '\\b(marc|agend|consult|horari|vaga|disponi|reserv|sess|atendiment|encaix|avaliac|retorno|quero (ser atendid|passar|fazer|uma|um)|preciso de (uma|um)|tem (dia|data|como))')) return 'agendar';
   if (R(t, '\\b(obrigad|valeu|agradec|brigad)')) return 'obrigado';
   if (R(t, '^(oi+|ola|opa|e ai|eai|bom dia|boa tarde|boa noite|hey|hi|hello|menu|inicio|voltar|0|tudo bem|alo)\\b')) return 'oi';
   return '';
 }
+const URGENTE = /\b(o quanto antes|quanto antes|o mais (rapido|cedo|breve|logo)|mais (rapido|cedo) possivel|o mais rapido possivel|urgente|urgencia|com urgencia|logo que (der|puder|possivel)|primeiro horario|proxim[oa] (horario|vaga|data|dia livre)|mais proxim[oa]|assim que (der|puder|tiver)|o quanto antes possivel|preciso logo|pra ja|para ja|hoje mesmo|essa semana|esta semana|nao posso esperar|o primeiro que tiver|primeira vaga|vaga mais proxim[oa])\b/;
 const PARADAS = new Set(['dr', 'dra', 'doutor', 'doutora', 'de', 'da', 'do', 'das', 'dos', 'com', 'e', 'a', 'o', 'para', 'pra', 'em', 'na', 'no', 'consulta', 'sessao', 'atendimento', 'min', 'minutos']);
 const raiz = (w) => w.slice(0, Math.max(4, Math.min(6, w.length - 1)));
 // qual opção a pessoa citou (por palavra ou pedaço de palavra); -1 se nenhuma ou empate
@@ -286,6 +301,21 @@ async function responder(sock, jid, fone, texto) {
     const hc = horaCitada(t); if (hc) d.pref.hora = hc;
     const m = modCitada(t); if (m) d.pref.mod = m;
     d.pref.txt = ((d.pref.txt || '') + ' ' + t).trim();
+    if (URGENTE.test(t)) d.pref.logo = true;
+  };
+  // os primeiros horários livres (até 2 por dia), para quem quer o quanto antes
+  const proximos = (pre = '') => {
+    const hoje = agoraBR(); hoje.setHours(0, 0, 0, 0);
+    const lim = limitePro(d.pro), out = [];
+    for (let i = 0; i < 366 && out.length < 6; i++) {
+      const x = new Date(hoje); x.setDate(x.getDate() + i); const k = ymd(x);
+      if (k > lim) break;
+      livres(d.cfg, d.ocup, k, d.servico.min, d.pro).slice(0, 2).forEach((h) => { if (out.length < 6) out.push({ data: k, hora: h }); });
+    }
+    if (d.pref) delete d.pref.logo;
+    if (!out.length) { c.etapa = 'menu'; return `${pre}Sinto muito, no momento não há horários livres com ${d.pro.nome} até ${fmtData(lim)}. 😔 Mande *4* que uma pessoa da clínica te ajuda a encontrar um horário.`; }
+    d.rapidos = out; c.etapa = 'rapido';
+    return `${pre}Claro! Vamos achar o horário mais próximo para você. 💜\nEstes são os primeiros horários livres com *${d.pro.nome}*:\n\n${lista([...out.map((o) => `${fmtDiaBR(o.data)} às *${o.hora}*`), 'Ver outros dias'])}\n\n_É só mandar o número._${RODAPE}`;
   };
   const carregaCfg = async () => { const st = await rpc('site_estado'); d.cfg = st.cfg; d.ocup = st.ocup || []; };
 
@@ -325,6 +355,9 @@ async function responder(sock, jid, fone, texto) {
   const escolheDia = (pre = '') => {
     const hoje = agoraBR(); hoje.setHours(0, 0, 0, 0);
     const pref = d.pref || {};
+    const lim = limitePro(d.pro);
+    if (pref.logo && !pref.data) return proximos(pre);
+    if (pref.data && pref.data.datas.every((k) => k > lim)) { delete pref.data; pre += `A agenda de ${d.pro.nome} está aberta até *${dataLonga(lim)}*. 🙂\n\n`; }
     if (pref.data) { // a pessoa já disse o dia
       const quer = pref.data; delete pref.data;
       const ok = quer.datas.find((k) => filtraHoras(livres(d.cfg, d.ocup, k, d.servico.min, d.pro), pref.hora).length);
@@ -333,16 +366,15 @@ async function responder(sock, jid, fone, texto) {
       delete pref.hora;
     }
     const dias = [];
-    for (let i = 0; i < 45 && dias.length < 8; i++) {
+    for (let i = 0; i < 366 && dias.length < 8; i++) {
       const x = new Date(hoje); x.setDate(x.getDate() + i); const k = ymd(x);
+      if (k > lim) break;
       if (filtraHoras(livres(d.cfg, d.ocup, k, d.servico.min, d.pro), pref.hora).length) dias.push(k);
     }
     if (!dias.length && pref.hora) { delete pref.hora; return escolheDia(pre); }
-    if (!dias.length) { c.etapa = 'menu'; return `${pre}Não encontrei horários livres com ${d.pro.nome} nos próximos dias. 😔 Mande *1* para escolher outro profissional ou *4* para falar com a clínica.`; }
+    if (!dias.length) { c.etapa = 'menu'; return `${pre}Sinto muito, não encontrei horários livres com ${d.pro.nome} até ${fmtData(lim)}. 😔 Mande *1* para escolher outro profissional ou *4* para falar com a clínica.`; }
     d.dias = dias; c.etapa = 'dia';
-    const h0 = ymd(hoje), h1 = (() => { const x = new Date(hoje); x.setDate(x.getDate() + 1); return ymd(x); })();
-    const fmtDia = (k) => { const x = parse(k); const sem = DIAS_L[x.getDay()].replace('-feira', ''); return `${k === h0 ? 'Hoje, ' : k === h1 ? 'Amanhã, ' : ''}${k === h0 || k === h1 ? sem : sem[0].toUpperCase() + sem.slice(1)} ${pad(x.getDate())}/${pad(x.getMonth() + 1)}`; };
-    return `${pre}Qual dia fica melhor?\n\n${lista(dias.map(fmtDia))}\n\n_Pode mandar o número ou escrever, ex.: amanhã, sexta, dia 20._${RODAPE}`;
+    return `${pre}Qual dia fica melhor?\n\n${lista(dias.map(fmtDiaBR))}\n\n_Pode mandar o número ou escrever, ex.: amanhã, sexta, dia 20._${RODAPE}`;
   };
   const mostraHoras = (k, pre = '') => {
     d.data = k;
@@ -492,7 +524,15 @@ async function responder(sock, jid, fone, texto) {
         if (!m) return desvio('Mande *1* para presencial ou *2* para online.');
         capta(); d.mod = m; if (d.pref) delete d.pref.mod; return escolheDia();
       }
+      case 'rapido': {
+        let i = numeroOpcao(t, d.rapidos.length + 1); if (i < 0) i = ordinal(t, d.rapidos.length);
+        if (i < 0 && (SIM.test(t) || R(t, '\\b(qualquer|tanto faz|o primeiro|esse mesmo|pode ser o primeiro)'))) i = 0;
+        if (i === d.rapidos.length || R(t, '\\b(outro|outros) (dia|dias)|\\bver (outros|mais)')) return escolheDia();
+        if (i < 0) { const dc = dataCitada(t), hc = horaCitada(t); if (dc || hc) { capta(); return escolheDia(); } return desvio('Mande o número do horário que prefere.'); }
+        d.data = d.rapidos[i].data; d.hora = d.rapidos[i].hora; return resumo();
+      }
       case 'dia': {
+        if (URGENTE.test(t)) return proximos();
         let i = numeroOpcao(t, d.dias.length); if (i < 0) i = ordinal(t, d.dias.length);
         if (i >= 0) { capta(); delete d.pref.data; return mostraHoras(d.dias[i]); }
         const dc = dataCitada(t), hc = horaCitada(t);
@@ -503,6 +543,7 @@ async function responder(sock, jid, fone, texto) {
       }
       case 'hora': {
         if (R(t, '\\b(outro|outra) (dia|data)|\\bmudar (o )?dia')) { capta(); return escolheDia(); }
+        if (URGENTE.test(t)) return proximos();
         const dc = dataCitada(t);
         if (dc) { capta(); return escolheDia(); }
         const hc = horaCitada(t);
@@ -620,6 +661,14 @@ async function conectar() {
           if (texto.trim().toLowerCase() !== 'menu') continue;
           pausados.delete(jid);
         }
+        if (!texto && m.message?.audioMessage && AUDIO_KEY) { // áudio: transcreve, responde e mostra o que entendeu
+          const ouvido = await transcrever(m).catch((e) => { console.error('audio', e.message); return ''; });
+          if (ouvido) {
+            const resp = await responder(sock, jid, fone, ouvido);
+            if (resp) await enviar(jid, `🎧 _Entendi:_ “${ouvido.length > 300 ? ouvido.slice(0, 300) + '…' : ouvido}”\n\n${resp}`);
+            continue;
+          }
+        }
         if (!texto) { await enviar(jid, midia(m, jid, fone)); continue; }
         const resp = await responder(sock, jid, fone, texto);
         if (resp) await enviar(jid, resp);
@@ -649,6 +698,28 @@ function ignorado(fone, ids, pushName) {
     const q = semAcento(t);
     return nomes.some((x) => (' ' + x + ' ').includes(' ' + q + ' '));
   });
+}
+
+/* ---------------- Ouvir áudios (Groq ou OpenAI, modelo Whisper) ---------------- */
+async function transcrever(m) {
+  const a = m.message.audioMessage;
+  if (+a.seconds > 300) return ''; // áudio muito longo: a clínica escuta
+  const buf = await downloadMediaMessage(m, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage });
+  const groq = AUDIO_KEY.startsWith('gsk_');
+  const fd = new FormData();
+  fd.append('file', new Blob([buf], { type: 'audio/ogg' }), 'audio.ogg');
+  fd.append('model', groq ? 'whisper-large-v3-turbo' : 'whisper-1');
+  fd.append('language', 'pt');
+  fd.append('temperature', '0');
+  fd.append('prompt', 'Conversa com a Clínica Revita sobre consultas: marcar, agendar, cancelar, remarcar, horário, amanhã, CPF, doutor, doutora, presencial, online.');
+  const url = groq ? 'https://api.groq.com/openai/v1/audio/transcriptions' : 'https://api.openai.com/v1/audio/transcriptions';
+  const ctrl = new AbortController(); const tm = setTimeout(() => ctrl.abort(), 30000);
+  try {
+    const r = await fetch(url, { method: 'POST', headers: { Authorization: `Bearer ${AUDIO_KEY}` }, body: fd, signal: ctrl.signal });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error((j.error && j.error.message) || `transcrição ${r.status}`);
+    return String(j.text || '').replace(/\s+/g, ' ').trim();
+  } finally { clearTimeout(tm); }
 }
 
 // áudio, foto, documento: o robô ainda não entende, então chama a clínica (no máximo 1 aviso a cada 30 min por pessoa)
@@ -684,7 +755,7 @@ async function ciclo() {
     if (!conectado && !ultimoQR) { /* ainda conectando */ }
     if (!conectado) { rodando = false; return; } // a fila espera o WhatsApp conectar
     const r = await rpc('bot_puxar', { s: SECRET });
-    BOT = r.bot || BOT; DONA = r.dona || ''; PSI = r.psi || 'a psicóloga';
+    BOT = r.bot || BOT; DONA = r.dona || ''; PSI = r.psi || 'a psicóloga'; AUDIO_KEY = r.audio_key || process.env.AUDIO_KEY || '';
     if (r.cmd === 'logout' && sock) {
       await sock.logout().catch(() => {});
       await rpc('bot_auth_limpar', { s: SECRET }).catch(() => {});
